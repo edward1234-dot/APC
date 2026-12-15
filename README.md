@@ -18,7 +18,12 @@ COLOR_RGB = {
     "YELLOW": (255, 205, 40)
 }
 
+BACKGROUND = (10, 14, 25)
+PANEL = (22, 30, 48)
+WHITE = (255, 255, 255)
+
 RUNTIME = os.path.expanduser("~/Whisplay/runtime")
+
 if not os.path.isdir(RUNTIME):
     RUNTIME = "/home/pi/Whisplay/runtime"
 
@@ -34,12 +39,23 @@ board = create_whisplay_hardware(
     use_daemon_default_log=True
 )
 
-board.set_backlight(70)
+board.set_backlight(85)
 
 WIDTH = board.LCD_WIDTH
 HEIGHT = board.LCD_HEIGHT
 
-font = ImageFont.load_default()
+font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+bold_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+
+try:
+    font_title = ImageFont.truetype(bold_path, 25)
+    font_text = ImageFont.truetype(font_path, 19)
+    font_small = ImageFont.truetype(font_path, 15)
+except:
+    font_title = ImageFont.load_default()
+    font_text = ImageFont.load_default()
+    font_small = ImageFont.load_default()
+
 
 def convert_rgb565(image):
     image = image.convert("RGB")
@@ -52,38 +68,66 @@ def convert_rgb565(image):
 
     return bytes(output)
 
+
 def display(title, lines, color=(60, 150, 255)):
-    image = Image.new("RGB", (WIDTH, HEIGHT), (12, 17, 29))
+    image = Image.new("RGB", (WIDTH, HEIGHT), BACKGROUND)
     draw = ImageDraw.Draw(image)
 
     draw.rounded_rectangle(
-        (8, 8, WIDTH - 8, HEIGHT - 8),
+        (5, 5, WIDTH - 5, HEIGHT - 5),
         radius=12,
-        fill=(25, 34, 52),
+        fill=PANEL,
         outline=color,
+        width=3
+    )
+
+    draw.text(
+        (WIDTH // 2, 22),
+        title,
+        fill=color,
+        font=font_title,
+        anchor="mt"
+    )
+
+    draw.line(
+        (18, 60, WIDTH - 18, 60),
+        fill=color,
         width=2
     )
 
-    draw.text((20, 25), title, fill=color, font=font)
+    y = 80
 
-    y = 85
     for line in lines:
-        draw.text((20, y), str(line), fill=(255, 255, 255), font=font)
-        y += 30
+        draw.text(
+            (WIDTH // 2, y),
+            str(line),
+            fill=WHITE,
+            font=font_text,
+            anchor="mt"
+        )
+        y += 32
 
     board.draw_image(
-        0, 0, WIDTH, HEIGHT,
+        0,
+        0,
+        WIDTH,
+        HEIGHT,
         convert_rgb565(image)
     )
+
 
 def send(command):
     ser.write((command + "\n").encode())
 
+
 def read_line():
     line = ser.readline().decode(errors="ignore").strip()
+
     if line:
         print("Arduino:", line)
+
     return line
+
 
 def wait_for_robot(color):
     deadline = time.time() + 6
@@ -99,6 +143,7 @@ def wait_for_robot(color):
 
     return False
 
+
 def wait_for_human_ready():
     deadline = time.time() + 5
 
@@ -108,10 +153,15 @@ def wait_for_human_ready():
 
     return False
 
+
 def robot_turn(sequence, level, score):
     display(
         "ROBOT'S TURN",
-        [f"LEVEL: {level}", f"SCORE: {score}", "Watch carefully!"],
+        [
+            f"LEVEL: {level}",
+            f"SCORE: {score}",
+            "Watch carefully!"
+        ],
         (60, 150, 255)
     )
 
@@ -121,7 +171,10 @@ def robot_turn(sequence, level, score):
     for color in sequence:
         display(
             "ROBOT PRESSES",
-            [f"LEVEL: {level}", color],
+            [
+                f"LEVEL: {level}",
+                color
+            ],
             COLOR_RGB[color]
         )
 
@@ -138,6 +191,7 @@ def robot_turn(sequence, level, score):
         time.sleep(0.3)
 
     return True
+
 
 def human_turn(sequence, level, score):
     display(
@@ -199,17 +253,22 @@ def human_turn(sequence, level, score):
 
         display(
             "CORRECT!",
-            [color, f"{position + 1}/{len(sequence)}"],
+            [
+                color,
+                f"{position + 1}/{len(sequence)}"
+            ],
             COLOR_RGB[color]
         )
 
         time.sleep(0.4)
+
         send(f"LED {color} 0")
 
         position += 1
 
     send("PAUSE")
     return True
+
 
 def main():
     level = 1
@@ -220,35 +279,50 @@ def main():
 
     display(
         "ROBOT VS HUMAN",
-        ["Memory Challenge", "Robot goes first!", "Get ready!"]
+        [
+            "MEMORY CHALLENGE",
+            "Robot goes first!",
+            "Get ready!"
+        ]
     )
 
     time.sleep(3)
 
     while True:
+
         sequence.append(random.choice(COLORS))
 
         display(
             "NEW LEVEL",
-            [f"LEVEL: {level}", f"SCORE: {score}"]
+            [
+                f"LEVEL: {level}",
+                f"SCORE: {score}"
+            ]
         )
 
         time.sleep(1)
 
         if not robot_turn(sequence, level, score):
+
             display(
                 "ROBOT ERROR",
-                ["Press not detected", "Restarting..."],
+                [
+                    "Press not detected",
+                    "Restarting..."
+                ],
                 (240, 55, 65)
             )
 
             time.sleep(3)
+
             level = 1
             score = 0
             sequence = []
+
             continue
 
         if human_turn(sequence, level, score):
+
             score += len(sequence)
 
             display(
@@ -262,9 +336,11 @@ def main():
             )
 
             level += 1
+
             time.sleep(2)
 
         else:
+
             display(
                 "GAME OVER",
                 [
@@ -276,18 +352,23 @@ def main():
             )
 
             time.sleep(4)
+
             level = 1
             score = 0
             sequence = []
 
         send("ALL_OFF")
 
+
 ser = None
 
 try:
     ser = serial.Serial(PORT, BAUD, timeout=0.1)
+
     time.sleep(2)
+
     ser.reset_input_buffer()
+
     main()
 
 except KeyboardInterrupt:
@@ -297,6 +378,7 @@ except Exception as error:
     print("ERROR:", error)
 
 finally:
+
     if ser is not None:
         try:
             ser.write(b"PAUSE\n")
