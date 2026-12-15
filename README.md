@@ -1,174 +1,212 @@
 
-import serial
-import time
-import random
+#include <Wire.h>
+#include <Adafruit_PWMServoDriver.h>
 
-PORT = "/dev/ttyUSB0"
-BAUD = 9600
+Adafruit_PWMServoDriver pwm = Adafruit_PWMServoDriver();
 
-COLORS = ["RED", "BLUE", "GREEN", "YELLOW"]
+const int trigPins[4] = {A0, A2, 6, 13};
+const int echoPins[4] = {A1, A3, 7, 12};
+const int ledPins[4] = {2, 4, 3, 5};
 
-ser = serial.Serial(PORT, BAUD, timeout=0.1)
+const char* names[4] = {"RED", "BLUE", "GREEN", "YELLOW"};
 
-time.sleep(2)
-ser.reset_input_buffer()
+const int REST_ANGLE = 0;
+const int PRESS_ANGLE = 45;
+const int servoMin = 150;
+const int servoMax = 600;
 
+const float ROBOT_CHANGE = 0.5;
+const float HUMAN_CHANGE = 8.0;
 
-def send(command):
-    ser.write((command + "\n").encode())
+float baseline[4] = {-1, -1, -1, -1};
+bool humanMode = false;
+bool sensorLatched[4] = {false, false, false, false};
 
+void moveServo(int channel, int angle) {
+  angle = constrain(angle, 0, 180);
+  int pulse = map(angle, 0, 180, servoMin, servoMax);
+  pwm.setPWM(channel, 0, pulse);
+}
 
-def read_line():
-    line = ser.readline().decode(
-        errors="ignore"
-    ).strip()
+float readDistance(int sensor) {
+  digitalWrite(trigPins[sensor], LOW);
+  delayMicroseconds(3);
+  digitalWrite(trigPins[sensor], HIGH);
+  delayMicroseconds(10);
+  digitalWrite(trigPins[sensor], LOW);
 
-    if line:
-        print("Arduino:", line)
+  long duration = pulseIn(echoPins[sensor], HIGH, 30000);
 
-    return line
+  if (duration == 0) return -1;
 
+  return duration * 0.0343 / 2.0;
+}
 
-def wait_for_robot(color):
-    deadline = time.time() + 4
+float getDistance(int sensor) {
+  float total = 0;
+  int count = 0;
 
-    while time.time() < deadline:
-        line = read_line()
+  for (int i = 0; i < 3; i++) {
+    float d = readDistance(sensor);
 
-        if line == f"ROBOT_PRESS {color}":
-            return True
+    if (d > 0) {
+      total += d;
+      count++;
+    }
 
-        if line == f"ROBOT_MISSED {color}":
-            return False
+    delay(60);
+  }
 
-    return False
+  if (count == 0) return -1;
 
+  return total / count;
+}
 
-def robot_turn(sequence, level):
-    print("\n========== ROBOT TURN ==========")
-    print("Level:", level)
+int getColorIndex(String color) {
+  color.trim();
+  color.toUpperCase();
 
-    for color in sequence:
-        print("Robot presses:", COLORS[color])
+  for (int i = 0; i < 4; i++) {
+    if (color == names[i]) return i;
+  }
 
-        send(f"LED {color} 1")
-        send(f"ROBOT {color}")
+  return -1;
+}
 
-        success = wait_for_robot(color)
+void allLightsOff() {
+  for (int i = 0; i < 4; i++) {
+    digitalWrite(ledPins[i], LOW);
+  }
+}
 
-        send(f"LED {color} 0")
+void robotPress(int color) {
+  humanMode = false;
 
-        if not success:
-            print("Robot press was not detected!")
-            print("Check the servo and sensor alignment.")
-            return False
+  float before = getDistance(color);
 
-        time.sleep(0.5)
+  moveServo(color, PRESS_ANGLE);
+  delay(700);
 
-    return True
+  float after = getDistance(color);
 
+  moveServo(color, REST_ANGLE);
+  delay(500);
 
-def human_turn(sequence):
-    print("\n========== HUMAN TURN ==========")
-    print("Repeat the robot's sequence!")
-    print("Move your hand in front of the sensors.")
+  if (before > 0 && after > 0 &&
+      abs(before - after) >= ROBOT_CHANGE) {
+    Serial.print("ROBOT_PRESS ");
+    Serial.println(names[color]);
+  } else {
+    Serial.print("ROBOT_MISSED ");
+    Serial.println(names[color]);
+  }
+}
 
-    send("HUMAN")
+void startHumanMode() {
+  humanMode = false;
 
-    expected_position = 0
+  for (int i = 0; i < 4; i++) {
+    sensorLatched[i] = false;
+    baseline[i] = getDistance(i);
+  }
 
-    while expected_position < len(sequence):
+  humanMode = true;
+  Serial.println("HUMAN_READY");
+}
 
-        line = read_line()
+void checkHumanSensors() {
+  if (!humanMode) return;
 
-        if line.startswith("HIT "):
-            try:
-                color = int(line.split()[1])
-            except (ValueError, IndexError):
-                continue
+  for (int i = 0; i < 4; i++) {
+    float current = readDistance(i);
 
-            if color not in range(4):
-                continue
+    if (baseline[i] > 0 && current > 0) {
+      float change = baseline[i] - current;
 
-            print("You pressed:", COLORS[color])
+      if (change >= HUMAN_CHANGE && !sensorLatched[i]) {
+        sensorLatched[i] = true;
+        Serial.print("HIT ");
+        Serial.println(i);
+      }
 
-            send(f"LED {color} 1")
-            time.sleep(0.2)
-            send(f"LED {color} 0")
+      if (change < HUMAN_CHANGE / 2.0) {
+        sensorLatched[i] = false;
+      }
+    }
 
-            expected = sequence[expected_position]
+    delay(15);
+  }
+}
 
-            if color != expected:
-                print("\nWRONG COLOR!")
-                send("PAUSE")
-                return False
+void handleCommand(String command) {
+  command.trim();
 
-            print("Correct!")
-            expected_position += 1
+  if (command == "HUMAN") {
+    startHumanMode();
+    return;
+  }
 
-            time.sleep(0.2)
+  if (command == "PAUSE") {
+    humanMode = false;
+    return;
+  }
 
-    send("PAUSE")
-    print("\nAll inputs correct!")
-    return True
+  if (command == "ALL_OFF") {
+    allLightsOff();
+    return;
+  }
 
+  if (command.startsWith("ROBOT ")) {
+    int index = getColorIndex(command.substring(6));
 
-def main():
-    level = 1
-    sequence = []
+    if (index >= 0) robotPress(index);
 
-    print("\n================================")
-    print("       ROBOT VS HUMAN")
-    print("================================")
-    print("The robot goes first!")
-    print("Copy its sequence to win.")
+    return;
+  }
 
-    send("ALL_OFF")
+  if (command.startsWith("LED ")) {
+    int firstSpace = command.indexOf(' ');
+    int secondSpace = command.indexOf(' ', firstSpace + 1);
 
-    while True:
+    if (secondSpace > 0) {
+      String color = command.substring(firstSpace + 1, secondSpace);
+      int state = command.substring(secondSpace + 1).toInt();
+      int index = getColorIndex(color);
 
-        sequence.append(random.randint(0, 3))
+      if (index >= 0) {
+        digitalWrite(ledPins[index], state ? HIGH : LOW);
+      }
+    }
+  }
+}
 
-        print("\n********************************")
-        print("LEVEL", level)
-        print("Sequence length:", len(sequence))
-        print("********************************")
+void setup() {
+  Serial.begin(9600);
+  Wire.begin();
 
-        time.sleep(1)
+  pwm.begin();
+  pwm.setPWMFreq(50);
 
-        if not robot_turn(sequence, level):
-            print("Robot demonstration failed.")
-            print("Please check the sensor calibration.")
-            break
+  for (int i = 0; i < 4; i++) {
+    pinMode(trigPins[i], OUTPUT);
+    pinMode(echoPins[i], INPUT);
+    pinMode(ledPins[i], OUTPUT);
 
-        time.sleep(1)
+    digitalWrite(trigPins[i], LOW);
+    digitalWrite(ledPins[i], LOW);
 
-        if human_turn(sequence):
-            print("\nYOU WIN LEVEL", level, "!")
-            level += 1
-            time.sleep(2)
+    moveServo(i, REST_ANGLE);
+  }
 
-        else:
-            print("\n================================")
-            print("          GAME OVER")
-            print("       YOU REACHED LEVEL", level)
-            print("================================")
-            print("Restarting in 4 seconds...")
+  delay(1000);
+  Serial.println("READY");
+}
 
-            time.sleep(4)
+void loop() {
+  if (Serial.available()) {
+    String command = Serial.readStringUntil('\n');
+    handleCommand(command);
+  }
 
-            level = 1
-            sequence = []
-
-    send("PAUSE")
-    ser.close()
-
-
-try:
-    main()
-
-except KeyboardInterrupt:
-    print("\nGame stopped.")
-
-    send("PAUSE")
-    ser.close()
+  checkHumanSensors();
+}
