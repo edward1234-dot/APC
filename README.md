@@ -14,7 +14,6 @@ const char* names[4] = {"RED", "BLUE", "GREEN", "YELLOW"};
 
 const int REST_ANGLE = 0;
 const int PRESS_ANGLE = 45;
-
 const int servoMin = 150;
 const int servoMax = 600;
 
@@ -97,12 +96,9 @@ void robotPress(int color) {
 
   if (before > 0 && after > 0 &&
       abs(before - after) >= ROBOT_CHANGE) {
-
     Serial.print("ROBOT_PRESS ");
     Serial.println(names[color]);
-
   } else {
-
     Serial.print("ROBOT_MISSED ");
     Serial.println(names[color]);
   }
@@ -123,13 +119,10 @@ void checkHumanButtons() {
   if (!humanMode) return;
 
   for (int i = 0; i < 4; i++) {
-
-    bool pressed = (digitalRead(buttonPins[i]) == LOW);
+    bool pressed = digitalRead(buttonPins[i]) == LOW;
 
     if (pressed && !buttonLatched[i]) {
-
       if (millis() - lastButtonTime[i] > 200) {
-
         buttonLatched[i] = true;
         lastButtonTime[i] = millis();
 
@@ -165,9 +158,7 @@ void handleCommand(String command) {
   if (command.startsWith("ROBOT ")) {
     int index = getColorIndex(command.substring(6));
 
-    if (index >= 0) {
-      robotPress(index);
-    }
+    if (index >= 0) robotPress(index);
 
     return;
   }
@@ -179,7 +170,6 @@ void handleCommand(String command) {
     if (secondSpace > 0) {
       String color = command.substring(firstSpace + 1, secondSpace);
       int state = command.substring(secondSpace + 1).toInt();
-
       int index = getColorIndex(color);
 
       if (index >= 0) {
@@ -191,16 +181,15 @@ void handleCommand(String command) {
 
 void setup() {
   Serial.begin(9600);
+  Serial.setTimeout(100);
 
   Wire.begin();
-
   pwm.begin();
   pwm.setPWMFreq(50);
 
   for (int i = 0; i < 4; i++) {
     pinMode(trigPins[i], OUTPUT);
     pinMode(echoPins[i], INPUT);
-
     pinMode(ledPins[i], OUTPUT);
     pinMode(buttonPins[i], INPUT_PULLUP);
 
@@ -211,7 +200,6 @@ void setup() {
   }
 
   delay(1000);
-
   Serial.println("READY");
 }
 
