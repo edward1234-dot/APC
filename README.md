@@ -4,13 +4,13 @@ import sys
 import time
 import random
 import serial
-
 from PIL import Image, ImageDraw, ImageFont
 
 PORT = "/dev/ttyUSB0"
 BAUD = 9600
 
 COLORS = ["RED", "BLUE", "GREEN", "YELLOW"]
+
 COLOR_RGB = {
     "RED": (240, 55, 65),
     "BLUE": (55, 120, 255),
@@ -19,20 +19,19 @@ COLOR_RGB = {
 }
 
 RUNTIME = os.path.expanduser("~/Whisplay/runtime")
-
 if not os.path.isdir(RUNTIME):
     RUNTIME = "/home/pi/Whisplay/runtime"
 
 sys.path.insert(0, RUNTIME)
 
 from whisplay_client import create_whisplay_hardware
-from pillow_compat import image_to_rgb565_bytes
 
 board = create_whisplay_hardware(
     app_id="robot-vs-human",
     display_name="Robot vs Human",
     icon="R",
-    priority=10
+    priority=10,
+    use_daemon_default_log=True
 )
 
 board.set_backlight(70)
@@ -40,8 +39,18 @@ board.set_backlight(70)
 WIDTH = board.LCD_WIDTH
 HEIGHT = board.LCD_HEIGHT
 
-font_title = ImageFont.load_default()
-font_text = ImageFont.load_default()
+font = ImageFont.load_default()
+
+def convert_rgb565(image):
+    image = image.convert("RGB")
+    output = bytearray()
+
+    for r, g, b in image.getdata():
+        value = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
+        output.append(value & 255)
+        output.append((value >> 8) & 255)
+
+    return bytes(output)
 
 def display(title, lines, color=(60, 150, 255)):
     image = Image.new("RGB", (WIDTH, HEIGHT), (12, 17, 29))
@@ -55,17 +64,16 @@ def display(title, lines, color=(60, 150, 255)):
         width=2
     )
 
-    draw.text((20, 25), title, fill=color, font=font_title)
+    draw.text((20, 25), title, fill=color, font=font)
 
     y = 85
-
     for line in lines:
-        draw.text((20, y), str(line), fill=(255, 255, 255), font=font_text)
+        draw.text((20, y), str(line), fill=(255, 255, 255), font=font)
         y += 30
 
     board.draw_image(
         0, 0, WIDTH, HEIGHT,
-        image_to_rgb565_bytes(image)
+        convert_rgb565(image)
     )
 
 def send(command):
@@ -73,10 +81,8 @@ def send(command):
 
 def read_line():
     line = ser.readline().decode(errors="ignore").strip()
-
     if line:
         print("Arduino:", line)
-
     return line
 
 def wait_for_robot(color):
@@ -136,8 +142,12 @@ def robot_turn(sequence, level, score):
 def human_turn(sequence, level, score):
     display(
         "YOUR TURN!",
-        [f"LEVEL: {level}", f"SCORE: {score}",
-         "Repeat the colors!", "Move your hand."],
+        [
+            f"LEVEL: {level}",
+            f"SCORE: {score}",
+            "Repeat the colors!",
+            "Move your hand."
+        ],
         (45, 210, 110)
     )
 
@@ -151,6 +161,7 @@ def human_turn(sequence, level, score):
     deadline = time.time() + 60
 
     while position < len(sequence):
+
         if time.time() > deadline:
             send("PAUSE")
             return False
@@ -173,9 +184,14 @@ def human_turn(sequence, level, score):
         if color != sequence[position]:
             display(
                 "WRONG COLOR!",
-                ["GAME OVER", f"LEVEL: {level}", f"SCORE: {score}"],
+                [
+                    "GAME OVER",
+                    f"LEVEL: {level}",
+                    f"SCORE: {score}"
+                ],
                 (240, 55, 65)
             )
+
             send("PAUSE")
             return False
 
@@ -237,7 +253,11 @@ def main():
 
             display(
                 "LEVEL COMPLETE!",
-                [f"LEVEL: {level}", f"SCORE: {score}", "Well done!"],
+                [
+                    f"LEVEL: {level}",
+                    f"SCORE: {score}",
+                    "Well done!"
+                ],
                 (45, 210, 110)
             )
 
@@ -247,8 +267,11 @@ def main():
         else:
             display(
                 "GAME OVER",
-                [f"REACHED LEVEL: {level}", f"FINAL SCORE: {score}",
-                 "Restarting..."],
+                [
+                    f"REACHED LEVEL: {level}",
+                    f"FINAL SCORE: {score}",
+                    "Restarting..."
+                ],
                 (240, 55, 65)
             )
 
@@ -258,6 +281,8 @@ def main():
             sequence = []
 
         send("ALL_OFF")
+
+ser = None
 
 try:
     ser = serial.Serial(PORT, BAUD, timeout=0.1)
@@ -272,11 +297,12 @@ except Exception as error:
     print("ERROR:", error)
 
 finally:
-    try:
-        send("PAUSE")
-        send("ALL_OFF")
-        ser.close()
-    except:
-        pass
+    if ser is not None:
+        try:
+            ser.write(b"PAUSE\n")
+            ser.write(b"ALL_OFF\n")
+            ser.close()
+        except:
+            pass
 
     board.cleanup()
