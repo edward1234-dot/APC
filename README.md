@@ -1,213 +1,353 @@
 
-#include <Wire.h>
-#include <Adafruit_PWMServoDriver.h>
+import os
+import sys
+import time
+import random
+import serial
+from PIL import Image, ImageDraw, ImageFont
 
-Adafruit_PWMServoDriver pwm = Adafruit_PWMServoDriver();
+PORT = "/dev/ttyUSB0"
+BAUD = 9600
 
-const int trigPins[4] = {A0, A2, 6, 13};
-const int echoPins[4] = {A1, A3, 7, 12};
+COLORS = ["RED", "BLUE", "GREEN", "YELLOW"]
 
-const int ledPins[4] = {2, 4, 3, 5};
-const int buttonPins[4] = {8, 10, 9, 11};
-
-const char* names[4] = {"RED", "BLUE", "GREEN", "YELLOW"};
-
-const int REST_ANGLE = 0;
-const int PRESS_ANGLE = 45;
-const int servoMin = 150;
-const int servoMax = 600;
-
-const float ROBOT_CHANGE = 0.5;
-
-bool humanMode = false;
-bool buttonLatched[4] = {false, false, false, false};
-
-unsigned long lastButtonTime[4] = {0, 0, 0, 0};
-
-void moveServo(int channel, int angle) {
-  angle = constrain(angle, 0, 180);
-  int pulse = map(angle, 0, 180, servoMin, servoMax);
-  pwm.setPWM(channel, 0, pulse);
+COLOR_RGB = {
+    "RED": (240, 55, 65),
+    "BLUE": (55, 120, 255),
+    "GREEN": (45, 210, 100),
+    "YELLOW": (255, 205, 40)
 }
 
-float readDistance(int sensor) {
-  digitalWrite(trigPins[sensor], LOW);
-  delayMicroseconds(3);
-  digitalWrite(trigPins[sensor], HIGH);
-  delayMicroseconds(10);
-  digitalWrite(trigPins[sensor], LOW);
+RUNTIME = os.path.expanduser("~/Whisplay/runtime")
 
-  long duration = pulseIn(echoPins[sensor], HIGH, 30000);
+if not os.path.isdir(RUNTIME):
+    RUNTIME = "/home/pi/Whisplay/runtime"
 
-  if (duration == 0) return -1;
+sys.path.insert(0, RUNTIME)
 
-  return duration * 0.0343 / 2.0;
-}
+from whisplay_client import create_whisplay_hardware
 
-float getDistance(int sensor) {
-  float total = 0;
-  int count = 0;
+board = create_whisplay_hardware(
+    app_id="robot-vs-human",
+    display_name="Robot vs Human",
+    icon="R",
+    priority=10,
+    use_daemon_default_log=True
+)
 
-  for (int i = 0; i < 3; i++) {
-    float d = readDistance(sensor);
+board.set_backlight(85)
 
-    if (d > 0) {
-      total += d;
-      count++;
-    }
+WIDTH = board.LCD_WIDTH
+HEIGHT = board.LCD_HEIGHT
 
-    delay(60);
-  }
+font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+bold_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
-  if (count == 0) return -1;
+try:
+    font_title = ImageFont.truetype(bold_path, 25)
+    font_text = ImageFont.truetype(font_path, 19)
+except:
+    font_title = ImageFont.load_default()
+    font_text = ImageFont.load_default()
 
-  return total / count;
-}
 
-int getColorIndex(String color) {
-  color.trim();
-  color.toUpperCase();
+def convert_rgb565(image):
+    image = image.convert("RGB")
+    output = bytearray()
 
-  for (int i = 0; i < 4; i++) {
-    if (color == names[i]) return i;
-  }
+    for r, g, b in image.getdata():
+        value = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
+        output.append(value & 255)
+        output.append((value >> 8) & 255)
 
-  return -1;
-}
+    return bytes(output)
 
-void allLightsOff() {
-  for (int i = 0; i < 4; i++) {
-    digitalWrite(ledPins[i], LOW);
-  }
-}
 
-void robotPress(int color) {
-  humanMode = false;
+def display(title, lines, color=(60, 150, 255)):
+    image = Image.new("RGB", (WIDTH, HEIGHT), (10, 14, 25))
+    draw = ImageDraw.Draw(image)
 
-  float before = getDistance(color);
+    draw.rounded_rectangle(
+        (5, 5, WIDTH - 5, HEIGHT - 5),
+        radius=12,
+        fill=(22, 30, 48),
+        outline=color,
+        width=3
+    )
 
-  moveServo(color, PRESS_ANGLE);
-  delay(700);
+    draw.text(
+        (WIDTH // 2, 22),
+        title,
+        fill=color,
+        font=font_title,
+        anchor="mt"
+    )
 
-  float after = getDistance(color);
+    draw.line(
+        (18, 60, WIDTH - 18, 60),
+        fill=color,
+        width=2
+    )
 
-  moveServo(color, REST_ANGLE);
-  delay(400);
+    y = 80
 
-  if (before > 0 && after > 0 &&
-      abs(before - after) >= ROBOT_CHANGE) {
-    Serial.print("ROBOT_PRESS ");
-    Serial.println(names[color]);
-  } else {
-    Serial.print("ROBOT_MISSED ");
-    Serial.println(names[color]);
-  }
-}
+    for line in lines:
+        draw.text(
+            (WIDTH // 2, y),
+            str(line),
+            fill=(255, 255, 255),
+            font=font_text,
+            anchor="mt"
+        )
+        y += 32
 
-void startHumanMode() {
-  humanMode = true;
+    board.draw_image(
+        0, 0, WIDTH, HEIGHT,
+        convert_rgb565(image)
+    )
 
-  for (int i = 0; i < 4; i++) {
-    buttonLatched[i] = false;
-    lastButtonTime[i] = 0;
-  }
 
-  Serial.println("HUMAN_READY");
-}
+def send(command):
+    ser.write((command + "\n").encode())
 
-void checkHumanButtons() {
-  if (!humanMode) return;
 
-  for (int i = 0; i < 4; i++) {
-    bool pressed = digitalRead(buttonPins[i]) == LOW;
+def read_line():
+    line = ser.readline().decode(errors="ignore").strip()
 
-    if (pressed && !buttonLatched[i]) {
-      if (millis() - lastButtonTime[i] > 200) {
-        buttonLatched[i] = true;
-        lastButtonTime[i] = millis();
+    if line:
+        print("Arduino:", line)
 
-        Serial.print("HIT ");
-        Serial.println(i);
-      }
-    }
+    return line
 
-    if (!pressed) {
-      buttonLatched[i] = false;
-    }
-  }
-}
 
-void handleCommand(String command) {
-  command.trim();
+def wait_for_robot(color):
+    deadline = time.time() + 6
 
-  if (command == "HUMAN") {
-    startHumanMode();
-    return;
-  }
+    while time.time() < deadline:
+        line = read_line()
 
-  if (command == "PAUSE") {
-    humanMode = false;
-    return;
-  }
+        if line == f"ROBOT_PRESS {color}":
+            return True
 
-  if (command == "ALL_OFF") {
-    allLightsOff();
-    return;
-  }
+        if line == f"ROBOT_MISSED {color}":
+            return False
 
-  if (command.startsWith("ROBOT ")) {
-    int index = getColorIndex(command.substring(6));
+    return False
 
-    if (index >= 0) robotPress(index);
 
-    return;
-  }
+def wait_for_human_ready():
+    deadline = time.time() + 5
 
-  if (command.startsWith("LED ")) {
-    int firstSpace = command.indexOf(' ');
-    int secondSpace = command.indexOf(' ', firstSpace + 1);
+    while time.time() < deadline:
+        if read_line() == "HUMAN_READY":
+            return True
 
-    if (secondSpace > 0) {
-      String color = command.substring(firstSpace + 1, secondSpace);
-      int state = command.substring(secondSpace + 1).toInt();
-      int index = getColorIndex(color);
+    return False
 
-      if (index >= 0) {
-        digitalWrite(ledPins[index], state ? HIGH : LOW);
-      }
-    }
-  }
-}
 
-void setup() {
-  Serial.begin(9600);
-  Serial.setTimeout(100);
+def robot_turn(sequence, level, score):
+    display(
+        "ROBOT'S TURN",
+        [f"LEVEL: {level}", f"SCORE: {score}", "Watch carefully!"],
+        (60, 150, 255)
+    )
 
-  Wire.begin();
-  pwm.begin();
-  pwm.setPWMFreq(50);
+    send("PAUSE")
+    send("ALL_OFF")
 
-  for (int i = 0; i < 4; i++) {
-    pinMode(trigPins[i], OUTPUT);
-    pinMode(echoPins[i], INPUT);
-    pinMode(ledPins[i], OUTPUT);
-    pinMode(buttonPins[i], INPUT_PULLUP);
+    robot_lost = False
 
-    digitalWrite(trigPins[i], LOW);
-    digitalWrite(ledPins[i], LOW);
+    for color in sequence:
+        display(
+            "ROBOT PRESSES",
+            [f"LEVEL: {level}", color],
+            COLOR_RGB[color]
+        )
 
-    moveServo(i, REST_ANGLE);
-  }
+        send(f"LED {color} 1")
+        send(f"ROBOT {color}")
 
-  delay(1000);
-  Serial.println("READY");
-}
+        success = wait_for_robot(color)
 
-void loop() {
-  if (Serial.available()) {
-    String command = Serial.readStringUntil('\n');
-    handleCommand(command);
-  }
+        send(f"LED {color} 0")
 
-  checkHumanButtons();
-}
+        if not success:
+            robot_lost = True
+
+        time.sleep(0.5)
+
+    return not robot_lost
+
+
+def human_turn(sequence, level, score):
+    display(
+        "YOUR TURN!",
+        [
+            f"LEVEL: {level}",
+            f"SCORE: {score}",
+            "Repeat the colors!",
+            "Press the buttons!"
+        ],
+        (45, 210, 110)
+    )
+
+    send("HUMAN")
+
+    if not wait_for_human_ready():
+        send("PAUSE")
+        return False
+
+    position = 0
+    deadline = time.time() + 60
+
+    while position < len(sequence):
+
+        if time.time() > deadline:
+            send("PAUSE")
+            return False
+
+        line = read_line()
+
+        if not line.startswith("HIT "):
+            continue
+
+        try:
+            index = int(line.split()[1])
+        except (ValueError, IndexError):
+            continue
+
+        if index < 0 or index >= 4:
+            continue
+
+        color = COLORS[index]
+
+        if color != sequence[position]:
+            display(
+                "WRONG BUTTON!",
+                [
+                    "GAME OVER",
+                    f"LEVEL: {level}",
+                    f"SCORE: {score}"
+                ],
+                (240, 55, 65)
+            )
+
+            send("PAUSE")
+            return False
+
+        send(f"LED {color} 1")
+
+        display(
+            "CORRECT!",
+            [color, f"{position + 1}/{len(sequence)}"],
+            COLOR_RGB[color]
+        )
+
+        time.sleep(0.4)
+        send(f"LED {color} 0")
+
+        position += 1
+
+    send("PAUSE")
+    return True
+
+
+def main():
+    level = 1
+    score = 0
+    sequence = []
+
+    send("ALL_OFF")
+
+    display(
+        "ROBOT VS HUMAN",
+        ["MEMORY CHALLENGE", "Robot goes first!", "Get ready!"]
+    )
+
+    time.sleep(3)
+
+    while True:
+        sequence.append(random.choice(COLORS))
+
+        display(
+            "NEW LEVEL",
+            [f"LEVEL: {level}", f"SCORE: {score}"]
+        )
+
+        time.sleep(1)
+
+        robot_success = robot_turn(sequence, level, score)
+
+        if not robot_success:
+            display(
+                "ROBOT LOST!",
+                [
+                    "Robot pressed",
+                    "the wrong button!",
+                    "YOUR TURN!"
+                ],
+                (240, 55, 65)
+            )
+
+            time.sleep(3)
+
+        if human_turn(sequence, level, score):
+            score += len(sequence)
+
+            display(
+                "LEVEL COMPLETE!",
+                [
+                    f"LEVEL: {level}",
+                    f"SCORE: {score}",
+                    "Well done!"
+                ],
+                (45, 210, 110)
+            )
+
+            level += 1
+            time.sleep(2)
+
+        else:
+            display(
+                "GAME OVER",
+                [
+                    f"REACHED LEVEL: {level}",
+                    f"FINAL SCORE: {score}",
+                    "Restarting..."
+                ],
+                (240, 55, 65)
+            )
+
+            time.sleep(4)
+
+            level = 1
+            score = 0
+            sequence = []
+
+        send("ALL_OFF")
+
+
+ser = None
+
+try:
+    ser = serial.Serial(PORT, BAUD, timeout=0.1)
+    time.sleep(2)
+    ser.reset_input_buffer()
+    main()
+
+except KeyboardInterrupt:
+    print("Game stopped.")
+
+except Exception as error:
+    print("ERROR:", error)
+
+finally:
+    if ser is not None:
+        try:
+            ser.write(b"PAUSE\n")
+            ser.write(b"ALL_OFF\n")
+            ser.close()
+        except:
+            pass
+
+    board.cleanup()
